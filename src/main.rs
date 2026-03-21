@@ -3,9 +3,9 @@
 //! This binary crate is the command-line entry point for `minigrep`.
 //!
 //! It is intentionally kept thin: its only responsibilities are to
-//! collect arguments, delegate configuration parsing to [`Config::build`],
-//! and invoke the core logic via [`minigrep::run`]. All business logic
-//! lives in the library crate (`lib.rs`).
+//! pass the argument iterator to [`Config::build`] and invoke the core
+//! logic via [`minigrep::run`]. All business logic lives in the library
+//! crate (`lib.rs`).
 //!
 //! ## Usage
 //!
@@ -13,23 +13,23 @@
 //! minigrep <query> <file_path>
 //! ```
 //!
-//! | Argument    | Description                          |
-//! |-------------|--------------------------------------|
-//! | `query`     | The string pattern to search for     |
-//! | `file_path` | Path to the text file to search in   |
+//! | Argument    | Description                        |
+//! |-------------|------------------------------------|
+//! | `query`     | The string pattern to search for   |
+//! | `file_path` | Path to the text file to search in |
 //!
 //! ## Environment variables
 //!
-//! | Variable      | Effect                                      |
-//! |---------------|---------------------------------------------|
+//! | Variable      | Effect                                              |
+//! |---------------|-----------------------------------------------------|
 //! | `IGNORE_CASE` | If set (any value), enables case-insensitive search |
 //!
 //! ## Exit codes
 //!
-//! | Code | Meaning                                      |
-//! |------|----------------------------------------------|
-//! | `0`  | Search completed successfully                |
-//! | `1`  | Invalid arguments or I/O error               |
+//! | Code | Meaning                         |
+//! |------|---------------------------------|
+//! | `0`  | Search completed successfully   |
+//! | `1`  | Invalid arguments or I/O error  |
 
 use minigrep::Config;
 use std::{env, process};
@@ -60,19 +60,13 @@ use std::{env, process};
 /// Both failure paths use [`eprintln!`] so that error messages are always
 /// directed to `stderr`, keeping `stdout` clean for piping or redirection.
 fn main() {
-    // Collect argv into a Vec<String>.
-    // args[0] is the binary name; args[1] and args[2] are the query and path.
-    let args: Vec<String> = env::args().collect();
-
-    // Attempt to build a Config from the supplied arguments.
-    // On failure, print the error to stderr and exit immediately with code 1.
-    let config = Config::build(&args).unwrap_or_else(|err| {
+    // env::args() is passed directly — Config::build owns the iterator,
+    // so no Vec<String> allocation is needed here.
+    let config = Config::build(env::args()).unwrap_or_else(|err| {
         eprintln!("Problem parsing arguments: {err}");
-        process::exit(1);
+        process::exit(1)
     });
 
-    // Execute the search. Any I/O or runtime errors are caught here,
-    // reported to stderr, and cause a clean exit with code 1.
     if let Err(e) = minigrep::run(config) {
         eprintln!("Application error: {e}");
         process::exit(1);

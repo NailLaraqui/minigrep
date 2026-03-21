@@ -73,14 +73,18 @@ pub struct Config {
 }
 
 impl Config {
-    /// Builds a [`Config`] from a slice of command-line argument strings.
+    /// Builds a [`Config`] by consuming an iterator of [`String`] arguments.
     ///
-    /// The expected argument layout is:
+    /// This function accepts any type that implements `Iterator<Item = String>`,
+    /// making it directly compatible with [`std::env::args`] — no intermediate
+    /// `Vec` allocation is needed.
+    ///
+    /// The iterator is expected to follow the standard `argv` layout:
     ///
     /// ```text
-    /// args[0]  →  program name  (ignored)
-    /// args[1]  →  query string
-    /// args[2]  →  file path
+    /// next()  →  program name  (consumed and discarded)
+    /// next()  →  query string
+    /// next()  →  file path
     /// ```
     ///
     /// Case-insensitive mode is activated automatically when the `IGNORE_CASE`
@@ -88,8 +92,13 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Returns `Err("not enough arguments")` if fewer than three arguments are
-    /// provided (i.e. the query or the file path is missing).
+    /// Returns `Err` if the iterator is exhausted before both the query and
+    /// the file path have been read:
+    ///
+    /// | Missing item  | Error message                        |
+    /// |---------------|--------------------------------------|
+    /// | query string  | `"Didn't get a string query string"` |
+    /// | file path     | `"Didn't get a file path"`           |
     ///
     /// # Examples
     ///
@@ -102,25 +111,38 @@ impl Config {
     ///     String::from("world.txt"),
     /// ];
     ///
-    /// let config = minigrep::Config::build(&args).unwrap();
+    /// let config = minigrep::Config::build(args.into_iter()).unwrap();
     /// assert_eq!(config.query, "hello");
     /// assert_eq!(config.file_path, "world.txt");
     /// ```
     ///
-    /// ## Missing arguments
+    /// ## Missing query
     ///
     /// ```
     /// let args = vec![String::from("minigrep")];
-    /// let result = minigrep::Config::build(&args);
-    /// assert_eq!(result, Err("not enough arguments"));
+    /// let result = minigrep::Config::build(args.into_iter());
+    /// assert!(result.is_err());
     /// ```
-    pub fn build(args: &[String]) -> Result<Config, &'static str> {
-        if args.len() < 3 {
-            return Err("not enough arguments");
-        }
+    ///
+    /// ## Missing file path
+    ///
+    /// ```
+    /// let args = vec![String::from("minigrep"), String::from("hello")];
+    /// let result = minigrep::Config::build(args.into_iter());
+    /// assert!(result.is_err());
+    /// ```
+    pub fn build(mut args: impl Iterator<Item = String>) -> Result<Config, &'static str> {
+        args.next();
 
-        let query = args[1].clone();
-        let file_path = args[2].clone();
+        let query = match args.next() {
+            Some(arg) => arg,
+            None => return Err("Didn't get a string query string"),
+        };
+
+        let file_path = match args.next() {
+            Some(arg) => arg,
+            None => return Err("Didn't get a file path"),
+        };
 
         let ignore_case = env::var("IGNORE_CASE").is_ok();
 
@@ -181,8 +203,10 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
 /// Returns all lines in `contents` that contain `query` (case-sensitive).
 ///
-/// The returned slice elements borrow from `contents`, so their lifetime is
-/// tied to it — no extra allocations are made.
+/// Implemented as an iterator pipeline: [`str::lines`] splits the text into
+/// lines, [`Iterator::filter`] retains only those containing `query`, and
+/// [`Iterator::collect`] gathers them into a `Vec`. No intermediate
+/// allocations are made — the returned slices borrow directly from `contents`.
 ///
 /// # Arguments
 ///
@@ -217,30 +241,30 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
 /// assert_eq!(vec!["productive."], minigrep::search(query, contents));
 /// ```
 pub fn search<'a>(query: &str, contents: &'a str) -> Vec<&'a str> {
-    let mut results = Vec::new();
-    for line in contents.lines() {
-        if line.contains(query) {
-            results.push(line);
-        }
-    }
-
-    results
+    contents
+        .lines()
+        .filter(|line| line.contains(query))
+        .collect()
 }
 
-/// Returns all lines in `content` that contain `query`, ignoring letter case.
+/// Returns all lines in `contents` that contain `query`, ignoring letter case.
 ///
-/// Both the query and each line are lowercased before comparison, so the
-/// search is fully case-insensitive. The returned slices still reflect the
-/// **original** casing present in `content`.
+/// Implemented as an iterator pipeline: each line is lowercased on the fly
+/// for comparison, but the original slice from `contents` is retained in the
+/// output — so casing in the file is preserved in the results.
+///
+/// Note: [`query.as_str()`](String::as_str) is used instead of `&query` to
+/// pass a `&str` to [`str::contains`], since `query` has been rebound as an
+/// owned `String` after calling [`str::to_lowercase`].
 ///
 /// # Arguments
 ///
 /// * `query` — the string to search for (case is ignored).
-/// * `content` — the full text to search through.
+/// * `contents` — the full text to search through.
 ///
 /// # Returns
 ///
-/// A `Vec` of string slices borrowed from `content`, each being a line that
+/// A `Vec` of string slices borrowed from `contents`, each being a line that
 /// matches `query` regardless of case. Returns an empty `Vec` if no lines match.
 ///
 /// # Examples
@@ -254,17 +278,13 @@ pub fn search<'a>(query: &str, contents: &'a str) -> Vec<&'a str> {
 ///     minigrep::search_case_insensitive(query, contents)
 /// );
 /// ```
-pub fn search_case_insensitive<'a>(query: &str, content: &'a str) -> Vec<&'a str> {
+pub fn search_case_insensitive<'a>(query: &str, contents: &'a str) -> Vec<&'a str> {
     let query = query.to_lowercase();
-    let mut results = Vec::new();
 
-    for line in content.lines() {
-        if line.to_lowercase().contains(&query) {
-            results.push(line);
-        }
-    }
-
-    results
+    contents
+        .lines()
+        .filter(|line| line.to_lowercase().contains(query.as_str()))
+        .collect()
 }
 
 #[cfg(test)]
